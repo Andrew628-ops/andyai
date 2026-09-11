@@ -590,7 +590,12 @@ $("#export-chat").addEventListener("click", () => {
 });
 $("#dialog-close").addEventListener("click", () => $("#conversation-dialog").close());
 $("#dialog-cancel").addEventListener("click", () => $("#conversation-dialog").close());
-$("#conversation-dialog").addEventListener("close", () => { pendingAction = null; prompt.focus(); });
+$("#conversation-dialog").addEventListener("close", () => {
+  // A delayed close event must not clear a dialog that was already reopened.
+  if ($("#conversation-dialog").open) return;
+  pendingAction = null;
+  if (currentUser) prompt.focus();
+});
 $("#conversation-name").addEventListener("input", () => $("#conversation-name").setCustomValidity(""));
 $("#dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
