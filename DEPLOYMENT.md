@@ -50,3 +50,5 @@ Another Docker host needs the same secrets, `APP_ENV=production`, `AUTH_COOKIE_S
 Build with `docker build -t andyai .` and run with the environment settings supplied by your host. The image runs as a non-root user and includes only application source and dependencies. `.env`, local databases, Git history, tests, and the virtual environment are excluded from the image.
 
 To test a PostgreSQL connection locally, use a disposable database and set `ANDYAI_TEST_DATABASE_URL` before running the test suite. The PostgreSQL integration tests create and remove their own isolated schema; they do not modify the app's public tables.
+
+
