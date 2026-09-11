@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: andyai
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: AI_PROVIDER
+        value: groq
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: CHAT_DAILY_LIMIT
+        value: "30"
+      - key: CHAT_GLOBAL_DAILY_LIMIT
+        value: "250"

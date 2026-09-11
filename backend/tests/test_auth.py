@@ -50,13 +50,14 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/auth/me").json(), {"user": user})
         raw_token = self.client.cookies.get("andyai_session")
         with self.app.state.auth.connect() as db:
-            password = db.execute("SELECT password_hash FROM users").fetchone()[0]
-            stored_token = db.execute("SELECT token_hash FROM sessions").fetchone()[0]
+            password = db.execute("SELECT password_hash FROM users").fetchone()["password_hash"]
+            stored_token = db.execute("SELECT token_hash FROM sessions").fetchone()["token_hash"]
         self.assertNotIn(ACCOUNT["password"], password)
         self.assertTrue(verify_password(ACCOUNT["password"], password))
         self.assertNotEqual(stored_token, raw_token)
         self.assertEqual(stored_token, token_hash(raw_token))
-        self.assertEqual(self.settings.database_path.stat().st_mode & 0o777, 0o600)
+        if not self.settings.database_url:
+            self.assertEqual(self.settings.database_path.stat().st_mode & 0o777, 0o600)
 
     def test_login_errors_and_duplicate_email(self):
         self.signup()

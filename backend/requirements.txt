@@ -3,3 +3,4 @@ uvicorn==0.52.4
 httpx==0.28.1
 python-dotenv==1.2.3
 pydantic==2.13.5
+psycopg[binary]==3.3.5

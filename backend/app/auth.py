@@ -12,6 +12,9 @@ from threading import BoundedSemaphore
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+import psycopg
+
+from .database import PostgresConnection, connect_postgres
 
 SESSION_SECONDS = 7 * 24 * 60 * 60
 RATE_WINDOW = 15 * 60
@@ -73,12 +76,17 @@ class SignUp(Credentials):
 
 
 class AuthStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, database_url: str = ""):
         self.path = Path(path)
+        self.database_url = database_url
         self.dummy_hash = ""
 
     @contextmanager
     def connect(self):
+        if self.database_url:
+            with connect_postgres(self.database_url) as connection:
+                yield PostgresConnection(connection)
+            return
         connection = sqlite3.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
@@ -89,32 +97,43 @@ class AuthStore:
             connection.close()
 
     def initialize(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # Set restrictive permissions before SQLite writes account data.
-        self.path.touch(mode=0o600, exist_ok=True)
-        self.path.chmod(0o600)
+        if not self.database_url:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # Set restrictive permissions before SQLite writes account data.
+            self.path.touch(mode=0o600, exist_ok=True)
+            self.path.chmod(0o600)
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE,
-                    name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL
+                    name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at BIGINT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    expires_at INTEGER NOT NULL
+                    expires_at BIGINT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
                 CREATE TABLE IF NOT EXISTS auth_attempts (
-                    bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
+                    bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_limits (
+                    bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL
                 );
             """)
         # Unknown users still perform the same expensive password check.
         self.dummy_hash = hash_password(secrets.token_urlsafe(32))
 
+    def lock_limits(self, db):
+        if self.database_url:
+            # Transaction-scoped lock works across app instances and pooled connections.
+            db.execute("SELECT pg_advisory_xact_lock(20260911)")
+        else:
+            db.execute("BEGIN IMMEDIATE")
+
     def throttle(self, address: str, email: str):
         now = int(time.time())
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+            self.lock_limits(db)
             db.execute("DELETE FROM auth_attempts WHERE expires_at <= ?", (now,))
             buckets = [("ip:" + token_hash(address), 30), ("email:" + token_hash(email), 10)]
             for bucket, limit in buckets:
@@ -124,7 +143,26 @@ class AuthStore:
                                         headers={"Retry-After": str(max(1, row["expires_at"] - now))})
             for bucket, _ in buckets:
                 db.execute("""INSERT INTO auth_attempts VALUES (?, 1, ?)
-                    ON CONFLICT(bucket) DO UPDATE SET attempts = attempts + 1""", (bucket, now + RATE_WINDOW))
+                    ON CONFLICT(bucket) DO UPDATE SET attempts = auth_attempts.attempts + 1""", (bucket, now + RATE_WINDOW))
+
+    def reserve_chat(self, user_id: str, daily_limit: int, global_limit: int):
+        now = int(time.time())
+        day_end = (now // 86400 + 1) * 86400
+        buckets = [("minute:" + user_id, 5, now + 60),
+                   ("day:" + user_id, daily_limit, day_end),
+                   ("global-day", global_limit, day_end)]
+        with self.connect() as db:
+            self.lock_limits(db)
+            db.execute("DELETE FROM chat_limits WHERE expires_at <= ?", (now,))
+            for bucket, limit, expires_at in buckets:
+                row = db.execute("SELECT attempts, expires_at FROM chat_limits WHERE bucket = ?", (bucket,)).fetchone()
+                if row and row["attempts"] >= limit:
+                    message = ("Please wait a minute before sending more messages." if bucket.startswith("minute:")
+                               else "The daily chat limit has been reached. Please try again tomorrow (UTC).")
+                    raise HTTPException(429, message, headers={"Retry-After": str(max(1, row["expires_at"] - now))})
+            for bucket, _, expires_at in buckets:
+                db.execute("""INSERT INTO chat_limits VALUES (?, 1, ?)
+                    ON CONFLICT(bucket) DO UPDATE SET attempts = chat_limits.attempts + 1""", (bucket, expires_at))
 
     def new_session(self, user_id: str, previous_token: str | None = None) -> str:
         token = secrets.token_urlsafe(32)
@@ -156,7 +194,7 @@ def same_origin(request: Request):
     origin = request.headers.get("origin")
     if (request.headers.get("x-andyai-request") != "1"
             or request.headers.get("sec-fetch-site") == "cross-site"
-            or (origin is not None and origin != str(request.base_url).rstrip("/"))):
+            or (origin is not None and origin != (request.app.state.public_origin or str(request.base_url).rstrip("/")))):
         raise HTTPException(403, "Refresh AndyAI and try again from this site.")
 
 
@@ -192,7 +230,7 @@ def signup(data: SignUp, request: Request, response: Response):
         with store.connect() as db:
             db.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?)",
                        (user["id"], user["email"], user["name"], password_hash, int(time.time())))
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         raise HTTPException(409, "An account with that email already exists. Please log in.") from None
     return signed_in(request, response, user)
 

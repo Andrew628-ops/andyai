@@ -2,6 +2,8 @@
 
 A local AI chat app built with FastAPI and a plain HTML/CSS/JavaScript frontend. One Python server serves both the interface and the API; no frontend build step is needed.
 
+For hosting, use the included [Render + Neon deployment guide](DEPLOYMENT.md). The repository includes a Dockerfile and a free Render Blueprint; the hosted app stores accounts in PostgreSQL.
+
 ## Run locally
 
 Python 3.11 or newer is required. Run these commands from the project root:
@@ -101,13 +103,15 @@ The retained conversation context is sent to the configured provider for each re
 
 ## Account storage
 
-Accounts and sessions are stored in `backend/data/andyai.sqlite3`, created automatically with owner-only file permissions and excluded from Git. Back up this file to preserve accounts. Set `ANDYAI_DATABASE` to an absolute path to change its location. Accounts and active sessions survive server restarts.
+Local accounts and sessions are stored in `backend/data/andyai.sqlite3`, created automatically with owner-only file permissions and excluded from Git. Back up this file to preserve accounts. Set `ANDYAI_DATABASE` to an absolute path to change its location. With `DATABASE_URL` configured, the app uses PostgreSQL instead. Accounts and active sessions survive server restarts. Production requires PostgreSQL to avoid losing accounts on hosts with temporary filesystems.
 
 Passwords use salted scrypt hashes (`N=32768`, `r=8`, `p=3`), one of the [OWASP password storage configurations](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). Session tokens contain 32 random bytes; only their SHA-256 hashes are stored in the database. Cookies are HttpOnly and SameSite=Lax, expire after seven days, and are revoked on logout or replaced on login. Auth responses are not cached. A custom request header plus origin checks protects POST requests from cross-site submission, following [OWASP's guidance for AJAX APIs](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#employing-custom-request-headers-for-ajaxapi).
 
 Login and registration share persistent limits of 10 attempts per email and 30 per client IP in 15 minutes (including successful attempts); HTTP 429 includes `Retry-After`. Hashing concurrency is limited to two operations to keep memory use bounded.
 
-This version is for local development. Email verification, password recovery, Google sign-in, and per-account AI quotas are not implemented. Before a public deployment, configure HTTPS and `AUTH_COOKIE_SECURE=true` (enables a Secure `__Host-` cookie), trusted proxy/host settings, email verification/recovery, and AI usage limits. A public signup would otherwise allow anyone to use the server's configured AI key.
+Chat requests are limited to 5 per minute and 30 per UTC day per account, and 250 per UTC day across the app. Daily limits are configurable with `CHAT_DAILY_LIMIT` and `CHAT_GLOBAL_DAILY_LIMIT`. Accepted requests consume a slot even if the provider fails. Limits persist in the database and are checked before contacting the AI provider.
+
+Email verification, password recovery, and Google sign-in are not implemented. Signup is public, and all users share the server's configured AI provider. The [deployment guide](DEPLOYMENT.md) covers HTTPS, Secure `__Host-` cookies, trusted host/origin checks, and persistent storage.
 
 ## Tests
 

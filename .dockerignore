@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!backend/
+!backend/requirements.txt
+!backend/run.py
+!backend/healthcheck.py
+!backend/app/
+!backend/app/**
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+**/*.sqlite3*

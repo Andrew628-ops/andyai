@@ -1,12 +1,17 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+import sqlite3
+from urllib.parse import urlsplit
 
 import httpx
+import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .chat import ChatRequest, stream_reply
 from .config import Settings
@@ -37,10 +42,19 @@ def create_app(
         version="0.3.0",
         lifespan=lifespan,
     )
-    app.state.auth = AuthStore(settings.database_path)
+    app.state.auth = AuthStore(settings.database_path, settings.database_url)
+    app.state.public_origin = settings.public_origin
     app.state.secure_cookies = settings.secure_cookies
     app.state.session_cookie = "__Host-andyai_session" if settings.secure_cookies else "andyai_session"
     app.include_router(auth_router)
+    if settings.public_origin:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.public_origin).hostname], www_redirect=False)
+
+    async def database_unavailable(request: Request, exc):
+        return JSONResponse(status_code=503, content={"detail": "The account database is temporarily unavailable. Please try again."})
+
+    app.add_exception_handler(sqlite3.OperationalError, database_unavailable)
+    app.add_exception_handler(psycopg.OperationalError, database_unavailable)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
@@ -85,6 +99,8 @@ def create_app(
                 status_code=503,
                 detail=f"Add {settings.api_key_env} to backend/.env and restart the server to enable replies.",
             )
+        await run_in_threadpool(app.state.auth.reserve_chat, user["id"],
+                                settings.chat_daily_limit, settings.chat_global_daily_limit)
         return StreamingResponse(
             stream_reply(app.state.ai_client, settings, request),
             media_type="text/event-stream",
